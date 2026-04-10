@@ -1,6 +1,6 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req } from '@nestjs/common';
-import { Request } from 'express';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, Inject, forwardRef } from '@nestjs/common';
 import { PagesService } from './pages.service';
+import { LeadsService } from '../leads/leads.service';
 import { CreatePageDto } from './dto/create-page.dto';
 import { UpdatePageDto } from './dto/update-page.dto';
 import { UpdateSectionDto } from './dto/update-section.dto';
@@ -8,7 +8,10 @@ import { Section } from '@publication/shared';
 
 @Controller('pages')
 export class PagesController {
-  constructor(private readonly pagesService: PagesService) {}
+  constructor(
+    private readonly pagesService: PagesService,
+    @Inject(forwardRef(() => LeadsService)) private readonly leadsService: LeadsService,
+  ) {}
 
   @Get()
   findAll(
@@ -26,8 +29,32 @@ export class PagesController {
   }
 
   @Get('dashboard')
-  getDashboard(@Query('brandId') brandId?: string) {
-    return this.pagesService.getDashboardStats(brandId);
+  async getDashboard(@Query('brandId') brandId?: string) {
+    const pages = await this.pagesService.findAll(brandId);
+    const { leads, total: totalLeads, thisWeek: leadsThisWeek } = await this.leadsService.getLeadsForDashboard(brandId);
+
+    // Count leads per page
+    const leadsByPage: Record<string, number> = {};
+    for (const l of leads) {
+      leadsByPage[l.pageId] = (leadsByPage[l.pageId] || 0) + 1;
+    }
+
+    const topPages = Object.entries(leadsByPage)
+      .map(([pageId, count]) => {
+        const p = pages.find((pg) => pg.id === pageId);
+        return { pageId, title: p?.title || 'Deleted Page', leads: count };
+      })
+      .sort((a, b) => b.leads - a.leads)
+      .slice(0, 5);
+
+    return {
+      totalPages: pages.length,
+      publishedPages: pages.filter((p) => p.status === 'published').length,
+      draftPages: pages.filter((p) => p.status === 'draft').length,
+      totalLeads,
+      leadsThisWeek,
+      topPages,
+    };
   }
 
   @Get(':id')
@@ -42,7 +69,7 @@ export class PagesController {
 
   @Get(':id/leads')
   getPageLeads(@Param('id') id: string) {
-    return this.pagesService.getLeads({ pageId: id });
+    return this.leadsService.findAll({ pageId: id });
   }
 
   @Get('slug/:slug')

@@ -71,8 +71,18 @@ export interface CreateLeadRequest {
   metadata?: Record<string, any>;
 }
 
-export interface ApiResponse<T> {
-  data: T;
-  success: boolean;
-  message?: string;
+export interface DashboardStats {
+  totalPages: number;
+  publishedPages: number;
+  draftPages: number;
+  totalLeads: number;
+  leadsThisWeek: number;
+  topPages: Array<{ pageId: string; title: string; leads: number }>;
+}
+
+export interface LeadStats {
+  total: number;
+  thisWeek: number;
+  thisMonth: number;
+  byPage: Record<string, number>;
 }

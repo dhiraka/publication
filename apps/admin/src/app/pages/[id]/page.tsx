@@ -1,29 +1,24 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { Page, Lead } from '@publication/shared';
 import { SectionEditor } from '@/components/SectionEditor';
 import { PageSettings } from '@/components/PageSettings';
 import { ThemeControls } from '@/components/ThemeControls';
 import { InquiryForm } from '@/components/InquiryForm';
 
-// Hardcoded template IDs for quick clone
-const TEMPLATES = {
-  blank: null,
-  standard: 'tpl-standard-landing',
-  premium: 'tpl-premium-showcase',
-  minimal: 'tpl-minimal-contact',
-};
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3002';
 
 export default function PageEditor() {
   const params = useParams();
   const pageId = params.id as string;
 
-  const [page, setPage] = useState<any>(null);
+  const [page, setPage] = useState<Page | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'sections' | 'settings' | 'theme' | 'preview' | 'leads'>('sections');
-  const [pageLeads, setPageLeads] = useState<any[]>([]);
+  const [pageLeads, setPageLeads] = useState<Lead[]>([]);
   const [leadCount, setLeadCount] = useState(0);
   const [cloning, setCloning] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -56,14 +51,8 @@ export default function PageEditor() {
     try {
       const data = await api.getPage(pageId);
       setPage(data);
-      // Also get lead count via direct fetch (bypasses api client)
-      try {
-        const res = await fetch(`http://localhost:3001/pages/${pageId}/leads`);
-        if (res.ok) {
-          const leads = await res.json();
-          setLeadCount(Array.isArray(leads) ? leads.length : 0);
-        }
-      } catch { /* ignore */ }
+      const leads = await api.getLeads({ pageId });
+      setLeadCount(leads.length);
     } catch (err) {
       console.error('Failed to load page:', err);
     } finally {
@@ -73,15 +62,11 @@ export default function PageEditor() {
 
   async function loadPageLeads() {
     try {
-      // Direct fetch instead of using api client
-      const res = await fetch(`http://localhost:3001/leads?pageId=${pageId}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPageLeads(data);
-        setLeadCount(data.length);
-      }
-    } catch (e) {
-      console.error('Failed to load leads');
+      const data = await api.getLeads({ pageId });
+      setPageLeads(data);
+      setLeadCount(data.length);
+    } catch (err) {
+      console.error('Failed to load leads:', err);
     }
   }
 
@@ -91,14 +76,14 @@ export default function PageEditor() {
   }
 
   async function handlePublish() {
+    if (!page) return;
     setPublishing(true);
     try {
-      // Validate before publishing
       if (!page.sections || page.sections.length === 0) {
         alert('Cannot publish a page with no sections');
         return;
       }
-      if (!page.sections.some((s: any) => s.type === 'hero')) {
+      if (!page.sections.some((s) => s.type === 'hero')) {
         if (!confirm('This page has no hero section. Publish anyway?')) return;
       }
       await api.updatePage(pageId, { status: 'published' });
@@ -111,29 +96,19 @@ export default function PageEditor() {
   }
 
   async function handleClone() {
+    if (!page) return;
     const newTitle = prompt('Title for cloned page:');
     if (!newTitle) return;
     setCloning(true);
     try {
-      // Direct API call for clone
-      const res = await fetch('http://localhost:3001/pages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: newTitle,
-          brandId: page.brandId,
-          templateId: pageId,
-        }),
+      const cloned = await api.createPage({
+        title: newTitle,
+        brandId: page.brandId,
+        templateId: pageId,
       });
-      if (res.ok) {
-        const cloned = await res.json();
-        alert(`Page cloned! New page ID: ${cloned.id}`);
-      } else {
-        const err = await res.json();
-        alert(`Clone failed: ${err.message}`);
-      }
-    } catch (err) {
-      alert('Clone failed');
+      alert(`Page cloned! New page ID: ${cloned.id}`);
+    } catch (err: any) {
+      alert(`Clone failed: ${err.message}`);
     } finally {
       setCloning(false);
     }
@@ -213,8 +188,8 @@ export default function PageEditor() {
           </div>
 
           {page.sections
-            .sort((a: any, b: any) => a.order - b.order)
-            .map((section: any) => (
+            .sort((a, b) => a.order - b.order)
+            .map((section) => (
               <SectionEditor
                 key={section.id}
                 pageId={pageId}
@@ -241,7 +216,7 @@ export default function PageEditor() {
         <div style={{ border: '1px solid #ddd', borderRadius: '8px', overflow: 'hidden' }}>
           <div style={{ background: '#f8f9fa', padding: '8px 16px', borderBottom: '1px solid #ddd', display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '0.85rem', color: '#666' }}>Preview</span>
-            <a href={`http://localhost:3002/${page.slug}`} target="_blank" style={{ fontSize: '0.85rem' }}>Open in new tab</a>
+            <a href={`${SITE_URL}/${page.slug}`} target="_blank" style={{ fontSize: '0.85rem' }}>Open in new tab</a>
           </div>
           <div style={{ padding: '24px' }}>
             <InquiryForm pageId={pageId} brandId={page.brandId} primaryColor={page.theme?.primaryColor} />
@@ -263,7 +238,7 @@ export default function PageEditor() {
                 </tr>
               </thead>
               <tbody>
-                {pageLeads.map((lead: any) => (
+                {pageLeads.map((lead) => (
                   <tr key={lead.id} style={{ borderBottom: '1px solid #eee' }}>
                     <td style={{ padding: '8px' }}>{lead.name}</td>
                     <td style={{ padding: '8px' }}>{lead.email}</td>

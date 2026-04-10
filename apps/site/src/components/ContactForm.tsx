@@ -8,9 +8,10 @@ interface ContactFormProps {
   brandId: string;
   brandName?: string;
   accentColor?: string;
+  utmParams?: Record<string, string>;
 }
 
-export function ContactForm({ pageId, brandId, brandName, accentColor = '#1a1a2e' }: ContactFormProps) {
+export function ContactForm({ pageId, brandId, brandName, accentColor = '#1a1a2e', utmParams }: ContactFormProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -43,6 +44,7 @@ export function ContactForm({ pageId, brandId, brandName, accentColor = '#1a1a2e
           investmentRange: investmentRange || undefined,
           source: 'contact-form',
           submittedAt: new Date().toISOString(),
+          ...utmParams,
         },
       });
       setSubmitted(true);

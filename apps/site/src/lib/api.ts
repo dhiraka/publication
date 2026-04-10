@@ -1,3 +1,5 @@
+import { Page, Brand, Lead, CreateLeadRequest } from '@publication/shared';
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -15,16 +17,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const siteApi = {
   getPageBySlug: (slug: string) =>
-    request<any>(`/pages/slug/${slug}`),
+    request<Page>(`/pages/slug/${slug}`),
 
   getBrand: (id: string) =>
-    request<any>(`/brands/${id}`),
+    request<Brand>(`/brands/${id}`),
 
-  submitLead: (data: any) =>
-    request<any>('/leads', { method: 'POST', body: JSON.stringify(data) }),
+  submitLead: (data: CreateLeadRequest) =>
+    request<Lead>('/leads', { method: 'POST', body: JSON.stringify(data) }),
 
   getPublishedPages: () =>
-    request<any[]>('/pages').then((pages) =>
-      pages.filter((p: any) => p.status === 'published')
-    ),
+    request<Page[]>('/pages?status=published'),
 };

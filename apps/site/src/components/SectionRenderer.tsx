@@ -1,6 +1,11 @@
 'use client';
 
+import DOMPurify from 'dompurify';
 import { Section } from '@publication/shared';
+
+function sanitize(html: string): string {
+  return DOMPurify.sanitize(html);
+}
 
 interface SectionRendererProps {
   section: Section;
@@ -51,7 +56,7 @@ export function SectionRenderer({ section, theme }: SectionRendererProps) {
         <div style={{ padding: '48px 32px', maxWidth: '800px', margin: '0 auto', fontFamily }}>
           <h2>{section.title}</h2>
           {section.content.body && (
-            <div dangerouslySetInnerHTML={{ __html: section.content.body }} />
+            <div dangerouslySetInnerHTML={{ __html: sanitize(section.content.body) }} />
           )}
           {section.content.imageUrl && (
             <img

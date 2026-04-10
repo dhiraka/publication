@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
+import DOMPurify from 'dompurify';
 import { siteApi } from '@/lib/api';
 import { SEOHead } from '@/components/SEOHead';
 import { ContactForm } from '@/components/ContactForm';
@@ -64,7 +65,7 @@ export default function DeepDivePage() {
             <div key={section.id} style={{ marginBottom: '48px' }}>
               <h2>{section.title}</h2>
               {section.content.body && (
-                <div dangerouslySetInnerHTML={{ __html: section.content.body }} style={{ lineHeight: 1.8 }} />
+                <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(section.content.body) }} style={{ lineHeight: 1.8 }} />
               )}
               {section.content.imageUrl && (
                 <img src={section.content.imageUrl} alt={section.title} style={{ maxWidth: '100%', borderRadius: '8px', marginTop: '16px' }} />

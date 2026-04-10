@@ -1,10 +1,12 @@
-import { Injectable, NotFoundException, ConflictException, Inject, forwardRef } from '@nestjs/common';
-import { Page, Section, Lead, Brand } from '@publication/shared';
+import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Page, Section } from '@publication/shared';
 import { createPage, createSection, generateSlug } from './page.entity';
 import { CreatePageDto } from './dto/create-page.dto';
 import { UpdatePageDto } from './dto/update-page.dto';
 import { UpdateSectionDto } from './dto/update-section.dto';
 import { v4 as uuid } from 'uuid';
+import { AnalyticsService } from '../analytics/analytics.service';
+import { loadStore, saveStore, serializeMap, deserializeMap } from '../store';
 
 // Config
 const MAX_SECTIONS_PER_PAGE = 20;
@@ -13,32 +15,43 @@ const DEFAULT_THEME_PRIMARY = '#000000';
 const DEFAULT_THEME_SECONDARY = '#ffffff';
 const DEFAULT_FONT = 'system-ui';
 const AUTOSAVE_THROTTLE_MS = 1500;
-const EMAIL_FROM = 'noreply@publication-platform.io';
-const ANALYTICS_ENDPOINT = 'https://analytics.publication-platform.io/v1/events';
-const ANALYTICS_BUFFER_SIZE = 50;
 
 type PageStatus = 'draft' | 'published' | 'archived';
 
+interface PagesStoreData {
+  pages: [string, Page][];
+  slugIndex: [string, string][];
+  slugRedirects: [string, string][];
+}
+
 @Injectable()
 export class PagesService {
-  private pages: Map<string, Page> = new Map();
-  private slugIndex: Map<string, string> = new Map();
-  private slugRedirects: Map<string, string> = new Map();
-
-  // Lead storage (managed here for cross-page lead tracking)
-  private _leads: Lead[] = [];
-  private _leadNotificationQueue: Array<{ lead: Lead; pageId: string; ts: number }> = [];
-
-  // Brand cache (pulled in to avoid extra service calls during page operations)
-  private _brandCache: Map<string, Brand> = new Map();
-
-  // Analytics buffer
-  private _analyticsBuffer: Array<{ type: string; data: any; ts: number }> = [];
-  private _analyticsTimer: any = null;
+  private pages: Map<string, Page>;
+  private slugIndex: Map<string, string>;
+  private slugRedirects: Map<string, string>;
 
   // Autosave tracking
   private _autosaveTimers: Map<string, NodeJS.Timeout> = new Map();
   private _lastSaveTimestamps: Map<string, number> = new Map();
+
+  constructor(private readonly analyticsService: AnalyticsService) {
+    const data = loadStore<PagesStoreData>('pages', {
+      pages: [],
+      slugIndex: [],
+      slugRedirects: [],
+    });
+    this.pages = deserializeMap(data.pages);
+    this.slugIndex = deserializeMap(data.slugIndex);
+    this.slugRedirects = deserializeMap(data.slugRedirects);
+  }
+
+  private persist() {
+    saveStore('pages', {
+      pages: serializeMap(this.pages),
+      slugIndex: serializeMap(this.slugIndex),
+      slugRedirects: serializeMap(this.slugRedirects),
+    });
+  }
 
   // ---------- Page CRUD ----------
 
@@ -50,7 +63,6 @@ export class PagesService {
     if (status) {
       pages = pages.filter((p) => p.status === status);
     }
-    // sort
     if (sortBy === 'title') {
       pages.sort((a, b) => a.title.localeCompare(b.title));
     } else if (sortBy === 'updated') {
@@ -58,7 +70,6 @@ export class PagesService {
     } else if (sortBy === 'created') {
       pages.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } else {
-      // default sort by updated desc
       pages.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
     }
     if (limit && limit > 0) {
@@ -76,7 +87,6 @@ export class PagesService {
   }
 
   async findBySlug(slug: string): Promise<Page> {
-    // Check for redirects first
     const redirectTarget = this.slugRedirects.get(slug);
     if (redirectTarget) {
       const pageId = this.slugIndex.get(redirectTarget);
@@ -93,7 +103,6 @@ export class PagesService {
   }
 
   async create(dto: CreatePageDto): Promise<Page> {
-    // If creating from template, clone the template page
     if (dto.templateId) {
       return this._cloneFromTemplate(dto.templateId, dto);
     }
@@ -110,9 +119,9 @@ export class PagesService {
     this.pages.set(page.id, page);
     this.slugIndex.set(page.slug, page.id);
 
-    // Track analytics
-    this._trackEvent('page_created', { pageId: page.id, brandId: dto.brandId, slug: page.slug });
+    this.analyticsService.trackEvent('page_created', { pageId: page.id, brandId: dto.brandId, slug: page.slug });
 
+    this.persist();
     return page;
   }
 
@@ -131,7 +140,6 @@ export class PagesService {
         throw new ConflictException(`Slug "${newSlug}" is already in use`);
       }
 
-      // Store redirect from old slug to new slug
       if (page.slug !== newSlug) {
         this.slugRedirects.set(page.slug, newSlug);
         this.slugIndex.set(newSlug, id);
@@ -142,19 +150,14 @@ export class PagesService {
     }
 
     if (dto.status) {
-      // Validate status transition
-      if (page.status === 'archived' && dto.status === 'published') {
-        // must go through draft first
-        if (dto.status !== 'draft') {
-          // actually allow it for now but log
-          console.log(`[Pages] Direct archived->published transition for ${id}`);
-        }
+      const oldStatus = page.status;
+      if (oldStatus === 'archived' && dto.status === 'published') {
+        console.log(`[Pages] Direct archived->published transition for ${id}`);
       }
       page.status = dto.status;
 
-      // Send notification if page just got published
-      if (dto.status === 'published' && page.status !== 'published') {
-        this._trackEvent('page_published', { pageId: id, slug: page.slug });
+      if (dto.status === 'published' && oldStatus !== 'published') {
+        this.analyticsService.trackEvent('page_published', { pageId: id, slug: page.slug });
       }
     }
 
@@ -169,7 +172,8 @@ export class PagesService {
 
     page.updatedAt = new Date().toISOString();
 
-    this._trackEvent('page_updated', { pageId: id });
+    this.analyticsService.trackEvent('page_updated', { pageId: id });
+    this.persist();
     return page;
   }
 
@@ -178,8 +182,8 @@ export class PagesService {
     this.slugIndex.delete(page.slug);
     this.pages.delete(id);
 
-    // Also clean up leads for this page? No, keep them for reporting
-    this._trackEvent('page_deleted', { pageId: id, slug: page.slug });
+    this.analyticsService.trackEvent('page_deleted', { pageId: id, slug: page.slug });
+    this.persist();
   }
 
   // ---------- Section management ----------
@@ -193,6 +197,7 @@ export class PagesService {
     const section = createSection(type, title, content, order);
     page.sections.push(section);
     page.updatedAt = new Date().toISOString();
+    this.persist();
     return section;
   }
 
@@ -208,6 +213,7 @@ export class PagesService {
     if (dto.order !== undefined) section.order = dto.order;
 
     page.updatedAt = new Date().toISOString();
+    this.persist();
     return section;
   }
 
@@ -218,9 +224,9 @@ export class PagesService {
       throw new NotFoundException(`Section ${sectionId} not found`);
     }
     page.sections.splice(index, 1);
-    // Re-order remaining sections
     page.sections.forEach((s, i) => (s.order = i));
     page.updatedAt = new Date().toISOString();
+    this.persist();
   }
 
   async reorderSections(pageId: string, sectionIds: string[]): Promise<Section[]> {
@@ -233,7 +239,6 @@ export class PagesService {
         reordered.push(s);
       }
     }
-    // put any sections not in the list at the end
     for (const s of page.sections) {
       if (!sectionIds.includes(s.id)) {
         s.order = reordered.length;
@@ -242,6 +247,7 @@ export class PagesService {
     }
     page.sections = reordered;
     page.updatedAt = new Date().toISOString();
+    this.persist();
     return reordered;
   }
 
@@ -262,7 +268,7 @@ export class PagesService {
       slug,
       brandId: dto.brandId,
       status: 'draft',
-      sections: template.sections,
+      sections: template.sections.map(s => ({ ...s, id: uuid(), content: JSON.parse(JSON.stringify(s.content)) })),
       theme: template.theme ? { ...template.theme } : undefined,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -271,241 +277,10 @@ export class PagesService {
     this.pages.set(newPage.id, newPage);
     this.slugIndex.set(newPage.slug, newPage.id);
 
-    this._trackEvent('page_cloned', { templateId, newPageId: newPage.id });
+    this.analyticsService.trackEvent('page_cloned', { templateId, newPageId: newPage.id });
 
+    this.persist();
     return newPage;
-  }
-
-  // ---------- Lead management (cross-cutting concern) ----------
-
-  async submitLead(data: any, queryParams: Record<string, string> = {}): Promise<Lead> {
-    // Validate page exists
-    let page: Page | null = null;
-    try {
-      page = await this.findById(data.pageId);
-    } catch {
-      // page might be deleted, still accept the lead
-      console.log(`[Leads] Lead submitted for unknown page ${data.pageId}`);
-    }
-
-    // Extract UTM parameters from query string
-    const utmParams: Record<string, string> = {};
-    for (const [key, value] of Object.entries(queryParams)) {
-      if (key.startsWith('utm_')) {
-        utmParams[key] = value;
-      }
-    }
-
-    const lead: Lead = {
-      id: uuid(),
-      pageId: data.pageId,
-      brandId: data.brandId,
-      name: data.name,
-      email: data.email,
-      phone: data.phone || undefined,
-      message: data.message || undefined,
-      metadata: { ...data.metadata, ...utmParams },
-      createdAt: new Date().toISOString(),
-    };
-
-    // Append source tracking to notes for brand visibility
-    if (Object.keys(utmParams).length > 0) {
-      const sourceInfo = Object.entries(utmParams)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ');
-      lead.notes = lead.notes
-        ? `${lead.notes} | Source: ${sourceInfo}`
-        : `Source: ${sourceInfo}`;
-    }
-
-    // Include message in notes for quick brand reference
-    if (data.message) {
-      lead.notes = lead.notes
-        ? `${data.message} | ${lead.notes}`
-        : data.message;
-    }
-
-    this._leads.push(lead);
-
-    // Queue email notification
-    this._queueLeadNotification(lead, data.pageId);
-
-    // Track analytics
-    this._trackEvent('lead_submitted', {
-      leadId: lead.id,
-      pageId: data.pageId,
-      brandId: data.brandId,
-      hasUtm: Object.keys(utmParams).length > 0,
-    });
-
-    return lead;
-  }
-
-  async getLeads(filters: { brandId?: string; pageId?: string; startDate?: string; endDate?: string } = {}): Promise<Lead[]> {
-    let results = [...this._leads];
-    if (filters.brandId) {
-      results = results.filter((l) => l.brandId === filters.brandId);
-    }
-    if (filters.pageId) {
-      results = results.filter((l) => l.pageId === filters.pageId);
-    }
-    if (filters.startDate) {
-      results = results.filter((l) => new Date(l.createdAt) >= new Date(filters.startDate!));
-    }
-    if (filters.endDate) {
-      results = results.filter((l) => new Date(l.createdAt) <= new Date(filters.endDate!));
-    }
-    return results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }
-
-  async getLeadById(leadId: string): Promise<Lead> {
-    const lead = this._leads.find((l) => l.id === leadId);
-    if (!lead) throw new NotFoundException(`Lead ${leadId} not found`);
-    return lead;
-  }
-
-  async getLeadStats(brandId: string): Promise<{ total: number; thisWeek: number; thisMonth: number; byPage: Record<string, number> }> {
-    const brandLeads = this._leads.filter((l) => l.brandId === brandId);
-    const now = new Date();
-    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-
-    const byPage: Record<string, number> = {};
-    for (const l of brandLeads) {
-      byPage[l.pageId] = (byPage[l.pageId] || 0) + 1;
-    }
-
-    return {
-      total: brandLeads.length,
-      thisWeek: brandLeads.filter((l) => new Date(l.createdAt) >= weekAgo).length,
-      thisMonth: brandLeads.filter((l) => new Date(l.createdAt) >= monthAgo).length,
-      byPage,
-    };
-  }
-
-  // ---------- Brand cache ----------
-
-  registerBrand(brand: Brand) {
-    this._brandCache.set(brand.id, brand);
-  }
-
-  getBrandFromCache(brandId: string): Brand | undefined {
-    return this._brandCache.get(brandId);
-  }
-
-  // ---------- Email notification (inline, not separated) ----------
-
-  private _queueLeadNotification(lead: Lead, pageId: string) {
-    this._leadNotificationQueue.push({ lead, pageId, ts: Date.now() });
-    // Process queue immediately (in production would be batched)
-    this._processNotificationQueue();
-  }
-
-  private async _processNotificationQueue() {
-    while (this._leadNotificationQueue.length > 0) {
-      const item = this._leadNotificationQueue.shift()!;
-      try {
-        const brand = this._brandCache.get(item.lead.brandId);
-        if (!brand) {
-          console.log(`[Email] No brand found for ${item.lead.brandId}, skipping notification`);
-          continue;
-        }
-
-        let page: Page | null = null;
-        try {
-          page = await this.findById(item.pageId);
-        } catch {
-          // page deleted
-        }
-
-        const templateData = {
-          brand_name: brand.name,
-          brand_logo: brand.logoUrl || '',
-          page_title: page ? page.title : 'Unknown Page',
-          page_url: page ? `/${page.slug}` : '#',
-          lead_name: item.lead.name,
-          lead_email: item.lead.email,
-          lead_phone: item.lead.phone || 'Not provided',
-          lead_message: item.lead.message || 'No message',
-          // NOTE: brand entity uses camelCase (primaryColor) but template expects snake_case
-          primary_color: (brand as any).primary_color || brand.primaryColor,
-          secondary_color: (brand as any).secondary_color || brand.secondaryColor,
-          submitted_at: new Date(item.lead.createdAt).toLocaleString(),
-        };
-
-        const html = this._renderEmailTemplate(templateData);
-        // In production, send via SMTP
-        console.log(`[Email] Lead notification for ${item.lead.email} -> ${brand.contactEmail}`);
-      } catch (err) {
-        console.error('[Email] Failed to process notification:', err);
-      }
-    }
-  }
-
-  private _renderEmailTemplate(data: any): string {
-    return `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <div style="background: ${data.primary_color || '#1a1a2e'}; padding: 24px; text-align: center;">
-          ${data.brand_logo ? `<img src="${data.brand_logo}" alt="${data.brand_name}" height="40" />` : ''}
-          <h2 style="color: #fff; margin: 8px 0 0;">${data.brand_name}</h2>
-        </div>
-        <div style="padding: 24px; background: #fff;">
-          <h3>New Lead from ${data.page_title}</h3>
-          <table style="width: 100%; border-collapse: collapse;">
-            <tr><td style="padding: 8px; font-weight: bold;">Name</td><td style="padding: 8px;">${data.lead_name}</td></tr>
-            <tr><td style="padding: 8px; font-weight: bold;">Email</td><td style="padding: 8px;">${data.lead_email}</td></tr>
-            <tr><td style="padding: 8px; font-weight: bold;">Phone</td><td style="padding: 8px;">${data.lead_phone}</td></tr>
-            <tr><td style="padding: 8px; font-weight: bold;">Message</td><td style="padding: 8px;">${data.lead_message}</td></tr>
-          </table>
-          <p style="color: #666; font-size: 0.85rem; margin-top: 16px;">Submitted: ${data.submitted_at}</p>
-        </div>
-        <div style="background: ${data.secondary_color || '#f5f5f5'}; padding: 16px; text-align: center; font-size: 0.85rem; color: #666;">
-          <p>This lead was captured from <a href="${data.page_url}">${data.page_title}</a></p>
-        </div>
-      </div>
-    `;
-  }
-
-  // ---------- Analytics (inline tracking) ----------
-
-  private _trackEvent(type: string, data: any) {
-    this._analyticsBuffer.push({
-      type,
-      data: { ...data, timestamp: new Date().toISOString() },
-      ts: Date.now(),
-    });
-
-    if (this._analyticsBuffer.length >= ANALYTICS_BUFFER_SIZE) {
-      this._flushAnalytics();
-    } else if (!this._analyticsTimer) {
-      this._analyticsTimer = setTimeout(() => {
-        this._flushAnalytics();
-        this._analyticsTimer = null;
-      }, 30000);
-    }
-  }
-
-  private async _flushAnalytics() {
-    if (this._analyticsBuffer.length === 0) return;
-    const events = [...this._analyticsBuffer];
-    this._analyticsBuffer = [];
-
-    try {
-      const apiKey = process.env.PLATFORM_ANALYTICS_KEY;
-      if (!apiKey) return; // silently skip if not configured
-
-      await fetch(ANALYTICS_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({ events }),
-      });
-    } catch (err) {
-      // put events back for retry
-      this._analyticsBuffer.unshift(...events);
-    }
   }
 
   // ---------- Autosave ----------
@@ -516,7 +291,6 @@ export class PagesService {
     const lastSave = this._lastSaveTimestamps.get(key) || 0;
 
     if (now - lastSave < AUTOSAVE_THROTTLE_MS) {
-      // Throttle: schedule a delayed save
       if (this._autosaveTimers.has(key)) {
         clearTimeout(this._autosaveTimers.get(key)!);
       }
@@ -551,55 +325,6 @@ export class PagesService {
     return { updated, failed };
   }
 
-  async getPageWithLeadCount(id: string): Promise<Page & { leadCount: number }> {
-    const page = await this.findById(id);
-    const leads = this._leads.filter((l) => l.pageId === id);
-    return { ...page, leadCount: leads.length };
-  }
-
-  async getDashboardStats(brandId?: string): Promise<{
-    totalPages: number;
-    publishedPages: number;
-    draftPages: number;
-    totalLeads: number;
-    leadsThisWeek: number;
-    topPages: Array<{ pageId: string; title: string; leads: number }>;
-  }> {
-    let pages = Array.from(this.pages.values());
-    let leads = [...this._leads];
-
-    if (brandId) {
-      pages = pages.filter((p) => p.brandId === brandId);
-      leads = leads.filter((l) => l.brandId === brandId);
-    }
-
-    const now = new Date();
-    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-    // Count leads per page
-    const leadsByPage: Record<string, number> = {};
-    for (const l of leads) {
-      leadsByPage[l.pageId] = (leadsByPage[l.pageId] || 0) + 1;
-    }
-
-    const topPages = Object.entries(leadsByPage)
-      .map(([pageId, count]) => {
-        const p = this.pages.get(pageId);
-        return { pageId, title: p?.title || 'Deleted Page', leads: count };
-      })
-      .sort((a, b) => b.leads - a.leads)
-      .slice(0, 5);
-
-    return {
-      totalPages: pages.length,
-      publishedPages: pages.filter((p) => p.status === 'published').length,
-      draftPages: pages.filter((p) => p.status === 'draft').length,
-      totalLeads: leads.length,
-      leadsThisWeek: leads.filter((l) => new Date(l.createdAt) >= weekAgo).length,
-      topPages,
-    };
-  }
-
   // ---------- Search ----------
 
   async searchPages(query: string, brandId?: string): Promise<Page[]> {
@@ -611,7 +336,6 @@ export class PagesService {
     return pages.filter((p) => {
       if (p.title.toLowerCase().includes(q)) return true;
       if (p.slug.includes(q)) return true;
-      // search in section content too
       for (const s of p.sections) {
         if (s.title.toLowerCase().includes(q)) return true;
         if (JSON.stringify(s.content).toLowerCase().includes(q)) return true;
@@ -643,8 +367,6 @@ export class PagesService {
 
   async exportPageData(id: string): Promise<any> {
     const page = await this.findById(id);
-    const leads = this._leads.filter((l) => l.pageId === id);
-    const brand = this._brandCache.get(page.brandId);
 
     return {
       page: {
@@ -657,13 +379,6 @@ export class PagesService {
         createdAt: page.createdAt,
         updatedAt: page.updatedAt,
       },
-      brand: brand ? { name: brand.name, slug: brand.slug } : null,
-      leads: leads.map((l) => ({
-        name: l.name,
-        email: l.email,
-        createdAt: l.createdAt,
-        metadata: l.metadata,
-      })),
       exportedAt: new Date().toISOString(),
     };
   }
